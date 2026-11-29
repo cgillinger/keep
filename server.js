@@ -400,6 +400,48 @@ function isAllowedWsOrigin(req) {
   }
 }
 
+// Apply a presence message. A lookup that finishes after a newer message (or
+// after the socket closed) is discarded via the sequence check.
+async function handlePresence(ws, userId, wanted, seq, currentSeq) {
+  let newNote = null;
+  let newOwner = null;
+  if (wanted !== null) {
+    const row = await db.getAsync(
+      `SELECT notes.user_id, (SELECT username FROM users WHERE id = ?) AS username,
+              (SELECT avatar_color FROM users WHERE id = ?) AS avatar_color
+       FROM notes
+       WHERE notes.id = ? AND notes.deleted_at IS NULL
+         AND (notes.user_id = ? OR EXISTS (SELECT 1 FROM shares WHERE shares.note_id = notes.id AND shares.shared_with_user_id = ?))`,
+      [userId, userId, wanted, userId, userId]
+    );
+    if (row) {
+      newNote = wanted;
+      newOwner = row.user_id;
+      ws.presenceUser = { id: userId, username: row.username, avatar_color: row.avatar_color };
+    }
+  }
+  if (seq !== currentSeq()) return;
+  if (newNote === ws.presenceNoteId) return;
+  const oldNote = ws.presenceNoteId;
+  const oldOwner = ws.presenceOwnerId;
+  ws.presenceNoteId = newNote;
+  ws.presenceOwnerId = newOwner;
+  if (oldNote !== null) await broadcastPresence(oldNote, oldOwner);
+  if (newNote !== null) await broadcastPresence(newNote, newOwner);
+}
+
+// Send the distinct users currently present on a note to its audience.
+function broadcastPresence(noteId, ownerId) {
+  const users = new Map();
+  for (const client of wss.clients) {
+    if (client.presenceNoteId === noteId && client.presenceUser && !users.has(client.userId)) {
+      users.set(client.userId, client.presenceUser);
+    }
+  }
+  const list = [...users.values()].sort((x, y) => x.id - y.id);
+  return broadcastToNoteAudience(noteId, ownerId, { type: 'note_presence', noteId, users: list });
+}
+
 wss.on('connection', (ws, req) => {
   if (!isAllowedWsOrigin(req)) {
     logger.logSecurity('WebSocket origin mismatch', { origin: req.headers.origin, host: req.headers.host });
@@ -442,11 +484,44 @@ wss.on('connection', (ws, req) => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
 
+    // Presence: which note this socket's editor has open (null = none).
+    ws.userId = userId;
+    ws.presenceNoteId = null;
+    ws.presenceOwnerId = null;
+    let presenceSeq = 0;
+    let msgTimes = [];
+
+    ws.on('message', (data) => {
+      // Rolling throttle: at most 30 inbound messages per 10 s, rest dropped.
+      const now = Date.now();
+      msgTimes = msgTimes.filter(t => now - t < 10000);
+      if (msgTimes.length >= 30) return;
+      msgTimes.push(now);
+
+      let msg;
+      try { msg = JSON.parse(data.toString()); } catch (e) { return; }
+      if (!msg || typeof msg !== 'object' || msg.type !== 'presence') return;
+      const wanted = msg.noteId;
+      if (wanted !== null && !(Number.isInteger(wanted) && wanted > 0)) return;
+      handlePresence(ws, userId, wanted, ++presenceSeq, () => presenceSeq).catch(err => {
+        logger.error('Presence error:', err);
+      });
+    });
+
     const cleanup = () => {
       const set = clients.get(userId);
       if (set) {
         set.delete(ws);
         if (set.size === 0) clients.delete(userId);
+      }
+      // Invalidate in-flight lookups and tell the note's audience we left.
+      presenceSeq++;
+      if (ws.presenceNoteId !== null) {
+        const oldNote = ws.presenceNoteId;
+        const oldOwner = ws.presenceOwnerId;
+        ws.presenceNoteId = null;
+        ws.presenceOwnerId = null;
+        broadcastPresence(oldNote, oldOwner);
       }
     };
 
@@ -1599,7 +1674,7 @@ app.get('/api/notes', requireAuth, apiLimiter, (req, res) => {
             SELECT
               notes.id, notes.user_id, notes.title, notes.content, notes.color,
               notes.is_checklist, notes.checklist_items, notes.images,
-              notes.is_archived, notes.is_pinned, notes.created_at, notes.updated_at,
+              notes.is_archived, notes.is_pinned, notes.created_at, notes.updated_at, notes.version,
               (SELECT COUNT(*) FROM shares WHERE shares.note_id = notes.id) as share_count,
               NULL as owner_username,
               NULL as owner_avatar_color,
@@ -1613,7 +1688,7 @@ app.get('/api/notes', requireAuth, apiLimiter, (req, res) => {
             SELECT
               notes.id, notes.user_id, notes.title, notes.content, notes.color,
               notes.is_checklist, notes.checklist_items, notes.images,
-              notes.is_archived, shares.is_pinned, notes.created_at, notes.updated_at,
+              notes.is_archived, shares.is_pinned, notes.created_at, notes.updated_at, notes.version,
               0 as share_count,
               users.username as owner_username,
               users.avatar_color as owner_avatar_color,
@@ -1700,9 +1775,27 @@ app.post('/api/notes', requireAuth, apiLimiter, csrfProtection, async (req, res)
   );
 });
 
+// 409 for a stale save: carries the current note so the client can merge.
+// Answers 404 instead when the note is gone (deleted in the meantime).
+function sendNoteConflict(res, noteId) {
+  db.get('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL', [noteId], (err, cur) => {
+    if (err || !cur) {
+      return res.status(404).json({ error: 'Anteckning hittades inte eller du saknar rättigheter' });
+    }
+    parseNoteRow(cur);
+    res.status(409).json({
+      error: 'Anteckningen har ändrats sedan du öppnade den',
+      conflict: true,
+      updated_at: cur.updated_at,
+      version: cur.version,
+      note: cur
+    });
+  });
+}
+
 app.put('/api/notes/:id', requireAuth, apiLimiter, csrfProtection, (req, res) => {
   const { id } = req.params;
-  const { title, content, color, is_checklist, checklist_items, is_archived, images, expected_updated_at } = req.body;
+  const { title, content, color, is_checklist, checklist_items, is_archived, images, expected_updated_at, expected_version } = req.body;
 
   // Check permission (owner or shared with edit permission)
   db.get(
@@ -1721,16 +1814,16 @@ app.put('/api/notes/:id', requireAuth, apiLimiter, csrfProtection, (req, res) =>
         return res.status(404).json({ error: 'Anteckning hittades inte eller du saknar rättigheter' });
       }
 
-      // Optimistic concurrency: a client that sends the updated_at it loaded
-      // only gets to write if nobody saved in between. Otherwise the second
-      // editor silently overwrote the first (last write wins). Clients that
-      // omit the field (or deliberately force) keep the old behaviour.
-      if (typeof expected_updated_at === 'string' && expected_updated_at && expected_updated_at !== note.updated_at) {
-        return res.status(409).json({
-          error: 'Anteckningen har ändrats sedan du öppnade den',
-          conflict: true,
-          updated_at: note.updated_at
-        });
+      // Optimistic concurrency: a client that sends the version (preferred; a
+      // reliable counter) or the updated_at it loaded only gets to write if
+      // nobody saved in between. Otherwise the second editor silently
+      // overwrote the first (last write wins). Clients that omit both (or
+      // deliberately force) keep the old behaviour. expected_version wins when
+      // both are sent.
+      const byVersion = Number.isInteger(expected_version);
+      const byUpdatedAt = !byVersion && typeof expected_updated_at === 'string' && expected_updated_at !== '';
+      if ((byVersion && expected_version !== note.version) || (byUpdatedAt && expected_updated_at !== note.updated_at)) {
+        return sendNoteConflict(res, id);
       }
 
       // Sanitize and validate
@@ -1776,16 +1869,16 @@ app.put('/api/notes/:id', requireAuth, apiLimiter, csrfProtection, (req, res) =>
       const removedImages = currentImages.filter(img => !newImages.includes(img));
       const imagesToTrash = [...removedImages, ...duplicateImages];
 
-      // With expected_updated_at the write is conditional on the row still
-      // carrying that timestamp, closing the gap between the check above and
+      // With an expectation the write is conditional on the row still carrying
+      // that version/timestamp, closing the gap between the check above and
       // this statement.
-      const guarded = typeof expected_updated_at === 'string' && expected_updated_at !== '';
+      const guarded = byVersion || byUpdatedAt;
 
       db.run(
         `UPDATE notes
          SET title = ?, content = ?, color = ?, is_checklist = ?, checklist_items = ?,
              is_archived = ?, images = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?${guarded ? ' AND updated_at = ?' : ''}`,
+         WHERE id = ?${byVersion ? ' AND version = ?' : byUpdatedAt ? ' AND updated_at = ?' : ''}`,
         [
           sanitizedTitle,
           sanitizedContent,
@@ -1795,7 +1888,7 @@ app.put('/api/notes/:id', requireAuth, apiLimiter, csrfProtection, (req, res) =>
           is_archived ? 1 : 0,
           imagesData,
           id,
-          ...(guarded ? [expected_updated_at] : [])
+          ...(byVersion ? [expected_version] : byUpdatedAt ? [expected_updated_at] : [])
         ],
         function(err) {
           if (err) {
@@ -1805,16 +1898,7 @@ app.put('/api/notes/:id', requireAuth, apiLimiter, csrfProtection, (req, res) =>
 
           if (guarded && this.changes === 0) {
             // Someone saved between the check and the UPDATE (or the note is gone).
-            return db.get('SELECT updated_at FROM notes WHERE id = ? AND deleted_at IS NULL', [id], (e2, cur) => {
-              if (!cur) {
-                return res.status(404).json({ error: 'Anteckning hittades inte eller du saknar rättigheter' });
-              }
-              res.status(409).json({
-                error: 'Anteckningen har ändrats sedan du öppnade den',
-                conflict: true,
-                updated_at: cur.updated_at
-              });
-            });
+            return sendNoteConflict(res, id);
           }
 
           if (imagesToTrash.length > 0) {

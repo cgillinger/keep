@@ -302,6 +302,12 @@
           <div id="edit-note-image-progress-text" class="import-status-text"></div>
         </div>
 
+        <!-- Who else has the note open, and the autosave state (shared notes) -->
+        <div id="edit-collab-bar" class="edit-collab-bar hidden" aria-live="polite">
+          <span id="edit-presence"></span>
+          <span id="edit-live-status"></span>
+        </div>
+
         <div class="note-form-actions">
           <div class="note-options">
             <input type="file" id="edit-note-image-input" accept="image/*" data-change="handleEditNoteImageSelect" class="hidden" multiple>
@@ -597,6 +603,7 @@
     <div class="image-modal-counter" id="image-modal-counter"></div>
   </div>
 
+  <script src="note-merge.js?v=1.5.0" defer></script>
   <script src="app.js?v=1.5.0" defer></script>
 </body>
 </html>

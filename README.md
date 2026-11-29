@@ -543,6 +543,8 @@ Share notes with family members:
 **Features:**
 - See who has shared notes with you
 - Real-time updates when someone changes
+- Edit together: with a shared note open on both sides, the note saves itself while you type, each sees the other's changes within a few seconds, and edits made at the same time are merged (line by line, checklist item by item) instead of one overwriting the other
+- See who else has the note open right now
 - Avatars show who owns/shares the note
 - Toggle between "My notes" and "Shared with me"
 
@@ -622,7 +624,7 @@ All state-changing requests (POST/PUT/DELETE) require a CSRF token in the `CSRF-
 ### Notes
 - `GET /api/notes?archived=true&shared=true&q=text&limit=&offset=&sortBy=` - List notes; `q` is a server-side search across all of the user's notes (not just the loaded page)
 - `POST /api/notes` - Create note (CSRF)
-- `PUT /api/notes/:id` - Update note (CSRF)
+- `PUT /api/notes/:id` - Update note (CSRF). Send `expected_version` (the note's `version`) to make the save conditional: if the note has changed since, the answer is `409` with the current note in `note`, for the client to merge and retry
 - `DELETE /api/notes/:id` - Delete note (soft delete, can be restored for a grace period) (CSRF)
 - `POST /api/notes/:id/restore` - Restore a deleted note within the grace period (CSRF)
 - `POST /api/notes/:id/pin` - Pin/unpin note (CSRF)
@@ -1231,6 +1233,7 @@ keep/
 ├── public/
 │   ├── index.html         # Frontend HTML (425 lines)
 │   ├── app.js             # Frontend JavaScript
+│   ├── note-merge.js      # Three-way merge used for co-editing
 │   └── css/               # Modular CSS architecture (7 files)
 │       ├── base.css       # Variables, reset, dark mode
 │       ├── layout.css     # Header, grid
@@ -1256,6 +1259,12 @@ Total codebase: ~7,000 lines (excluding dependencies)
 ```
 
 ## 📝 Changelog
+
+### Unreleased
+
+- 👥 Live co-editing of shared notes: autosave while typing, the other person's changes appear in the open editor, simultaneous edits are merged instead of overwriting each other, and the editor shows who else has the note open
+- 🔄 Saving a note that changed elsewhere (another device, an AI command) no longer asks to overwrite; the changes are merged
+- 🗄️ Notes have a `version` counter (added automatically on first start). After upgrading, everyone should reload the page: a tab still running the old code can overwrite a co-editor's changes
 
 ### Version 1.5.0 (2026-11-26)
 

@@ -412,3 +412,22 @@
 .image-modal:focus {
   outline: none;
 }
+
+/* Edit modal: who else has the note open + autosave state (shared notes) */
+.edit-collab-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 8px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.edit-collab-bar.hidden {
+  display: none;
+}
+
+#edit-live-status {
+  margin-left: auto;
+}

@@ -206,8 +206,6 @@
     "confirm_export": "Do you want to export a backup of all your notes?",
     "export_preparing": "Preparing backup…",
     "export_failed_login": "Could not export backup. Make sure you are logged in.",
-    "conflict_changed_elsewhere": "The note was changed on another device since you opened it.",
-    "overwrite": "Overwrite",
     "conflict_reopen": "The note was changed on another device. Close and reopen it."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Network error. Please try again."
+  },
+  "collab": {
+    "also_here": "also here now",
+    "autosave": "Saved automatically",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "retrying": "Not saved – retrying…",
+    "no_longer_editable": "This note can no longer be saved. It may have been deleted, or you may no longer be allowed to edit it."
   }
 }

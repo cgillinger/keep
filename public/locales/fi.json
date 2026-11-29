@@ -206,8 +206,6 @@
     "confirm_export": "Haluatko viedä varmuuskopion kaikista muistiinpanoistasi?",
     "export_preparing": "Valmistellaan varmuuskopiota…",
     "export_failed_login": "Varmuuskopion vienti epäonnistui. Varmista, että olet kirjautunut sisään.",
-    "conflict_changed_elsewhere": "Muistiinpanoa on muutettu toisella laitteella sen jälkeen, kun avasit sen.",
-    "overwrite": "Korvaa",
     "conflict_reopen": "Muistiinpanoa on muutettu toisella laitteella. Sulje ja avaa se uudelleen."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Verkkovirhe. Yritä uudelleen."
+  },
+  "collab": {
+    "also_here": "myös täällä nyt",
+    "autosave": "Tallentuu automaattisesti",
+    "saving": "Tallennetaan…",
+    "saved": "Tallennettu",
+    "retrying": "Ei tallennettu – yritetään uudelleen…",
+    "no_longer_editable": "Muistiinpanoa ei voi enää tallentaa. Se on ehkä poistettu, tai sinulla ei ole enää oikeutta muokata sitä."
   }
 }

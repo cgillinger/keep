@@ -499,6 +499,8 @@ Dela anteckningar med familjemedlemmar:
 **Funktioner:**
 - Se vem som delat anteckningar med dig
 - Real-time uppdateringar när någon ändrar
+- Redigera tillsammans: när båda har en delad anteckning öppen sparas den medan ni skriver, ni ser varandras ändringar inom några sekunder, och ändringar som görs samtidigt slås ihop (rad för rad, punkt för punkt i checklistor) i stället för att den ena skriver över den andra
+- Se vem mer som har anteckningen öppen just nu
 - Avatarer visar vem som äger/delar anteckningen
 - Toggle mellan "Mina anteckningar" och "Delade med mig"
 
@@ -1212,6 +1214,12 @@ Total kodbas: ~7,000 rader (utan dependencies)
 ```
 
 ## 📝 Changelog
+
+### Osläppt
+
+- 👥 Samredigering av delade anteckningar: sparas automatiskt medan man skriver, den andras ändringar syns i den öppna redigeringsrutan, samtidiga ändringar slås ihop i stället för att skriva över varandra, och redigeringsrutan visar vem mer som har anteckningen öppen
+- 🔄 En anteckning som ändrats på annat håll (annan enhet, AI-kommando) frågar inte längre om överskrivning vid sparning; ändringarna slås ihop
+- 🗄️ Anteckningar har en versionsräknare (`version`, läggs till automatiskt vid första start). Efter uppgradering bör alla ladda om sidan: en flik som kör den gamla koden kan skriva över en medredigerares ändringar
 
 ### Version 1.5.0 (2026-11-26)
 

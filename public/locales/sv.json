@@ -206,8 +206,6 @@
     "confirm_export": "Vill du exportera en backup av alla dina anteckningar?",
     "export_preparing": "Förbereder backup…",
     "export_failed_login": "Kunde inte exportera backup. Kontrollera att du är inloggad.",
-    "conflict_changed_elsewhere": "Anteckningen har ändrats på en annan enhet sedan du öppnade den.",
-    "overwrite": "Skriv över",
     "conflict_reopen": "Anteckningen har ändrats på en annan enhet. Stäng och öppna den igen."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Nätverksfel. Försök igen."
+  },
+  "collab": {
+    "also_here": "också här nu",
+    "autosave": "Sparas automatiskt",
+    "saving": "Sparar…",
+    "saved": "Sparat",
+    "retrying": "Inte sparat – försöker igen…",
+    "no_longer_editable": "Anteckningen går inte längre att spara. Den kan ha tagits bort, eller så har du inte längre rätt att redigera den."
   }
 }

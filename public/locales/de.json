@@ -206,8 +206,6 @@
     "confirm_export": "Möchtest du ein Backup aller deiner Notizen exportieren?",
     "export_preparing": "Backup wird vorbereitet…",
     "export_failed_login": "Backup konnte nicht exportiert werden. Stelle sicher, dass du angemeldet bist.",
-    "conflict_changed_elsewhere": "Die Notiz wurde auf einem anderen Gerät geändert, seit du sie geöffnet hast.",
-    "overwrite": "Überschreiben",
     "conflict_reopen": "Die Notiz wurde auf einem anderen Gerät geändert. Schließe sie und öffne sie erneut."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Netzwerkfehler. Bitte versuche es erneut."
+  },
+  "collab": {
+    "also_here": "auch gerade hier",
+    "autosave": "Wird automatisch gespeichert",
+    "saving": "Speichern…",
+    "saved": "Gespeichert",
+    "retrying": "Nicht gespeichert – neuer Versuch…",
+    "no_longer_editable": "Die Notiz kann nicht mehr gespeichert werden. Sie wurde möglicherweise gelöscht, oder du darfst sie nicht mehr bearbeiten."
   }
 }

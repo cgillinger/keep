@@ -165,6 +165,9 @@ Familjemedlemmar kan dela anteckningar med varandra med två behörighetsnivåer
 Ändringar i delade anteckningar synkroniseras omedelbart:
 - När någon uppdaterar en delad anteckning ser alla ändringen direkt
 - Checklistor uppdateras i real-time
+- Har båda anteckningen öppen samtidigt sparas den automatiskt medan ni skriver, och den andras ändringar dyker upp i den öppna redigeringsrutan inom några sekunder
+- Ändringar som görs samtidigt slås ihop: rad för rad i text, punkt för punkt i checklistor. Ändrar båda samma rad behålls bådas versioner
+- Redigeringsrutan visar vem mer som har anteckningen öppen
 - WebSocket-anslutning håller alla enheter synkroniserade
 
 ## Profiler och teman
@@ -356,7 +359,7 @@ Se [IMPORT-GUIDE.md](./IMPORT-GUIDE.md) för detaljerad importguide.
 **Anteckningar:**
 - `GET /api/notes` - Hämta alla anteckningar (query: ?shared=true)
 - `POST /api/notes` - Skapa anteckning
-- `PUT /api/notes/:id` - Uppdatera anteckning
+- `PUT /api/notes/:id` - Uppdatera anteckning (`expected_version` gör sparningen villkorad; 409 returnerar aktuell anteckning i `note`)
 - `DELETE /api/notes/:id` - Ta bort anteckning
 
 **Delning:**

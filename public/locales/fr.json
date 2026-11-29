@@ -206,8 +206,6 @@
     "confirm_export": "Voulez-vous exporter une sauvegarde de toutes vos notes ?",
     "export_preparing": "Préparation de la sauvegarde…",
     "export_failed_login": "Impossible d'exporter la sauvegarde. Vérifiez que vous êtes connecté.",
-    "conflict_changed_elsewhere": "La note a été modifiée sur un autre appareil depuis son ouverture.",
-    "overwrite": "Écraser",
     "conflict_reopen": "La note a été modifiée sur un autre appareil. Fermez-la et rouvrez-la."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Erreur réseau. Veuillez réessayer."
+  },
+  "collab": {
+    "also_here": "également ici en ce moment",
+    "autosave": "Enregistrement automatique",
+    "saving": "Enregistrement…",
+    "saved": "Enregistré",
+    "retrying": "Non enregistré – nouvel essai…",
+    "no_longer_editable": "Cette note ne peut plus être enregistrée. Elle a peut-être été supprimée, ou vous n'avez plus le droit de la modifier."
   }
 }

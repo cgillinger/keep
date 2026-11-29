@@ -22,7 +22,8 @@ fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
 
 // ----- JS: minify WITHOUT mangling identifiers (keeps the global onclick contract) -----
-const appJs = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
+// note-merge.js (the three-way merge app.js uses) goes first in the same bundle.
+const appJs = ['note-merge.js', 'app.js'].map((f) => fs.readFileSync(path.join(pub, f), 'utf8')).join('\n');
 const jsMin = esbuild.transformSync(appJs, {
   loader: 'js',
   minifyWhitespace: true,
@@ -53,12 +54,14 @@ let html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
 html = html.replace(/[ \t]*<link rel="stylesheet" href="css\/[^"]+">\n/g, '');
 // ...and add the single bundled stylesheet before </head>.
 html = html.replace('</head>', `  <link rel="stylesheet" href="dist/${cssName}">\n</head>`);
-// Swap the app script for the fingerprinted bundle.
+// note-merge.js is part of the bundle; drop its own tag...
+html = html.replace(/[ \t]*<script src="note-merge\.js[^"]*"( defer)?><\/script>\n/, '');
+// ...and swap the app script for the fingerprinted bundle.
 html = html.replace(/<script src="app\.js[^"]*"( defer)?><\/script>/, `<script src="dist/${jsName}" defer></script>`);
 fs.writeFileSync(path.join(distDir, 'index.html'), html);
 
 // Sanity: the rewrite must have happened.
-if (!html.includes(`dist/${jsName}`) || !html.includes(`dist/${cssName}`)) {
+if (!html.includes(`dist/${jsName}`) || !html.includes(`dist/${cssName}`) || html.includes('note-merge.js')) {
   console.error('build.js: failed to rewrite index.html references');
   process.exit(1);
 }
