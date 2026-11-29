@@ -43,8 +43,15 @@ Other things to know before changing the server:
 - The CSP forbids inline script (`script-src-attr 'none'`). New UI handlers go
   through `data-action`/`data-change`/`data-input` and the dispatch tables at
   the top of `public/app.js`, never `onclick=`.
-- `PUT /api/notes/:id` honours `expected_updated_at` (409 on conflict). Clients
-  that must overwrite omit it.
+- Every note has a `version` counter, bumped by the `notes_bump_version` trigger
+  on any content write (so new write paths need no code for it). `PUT
+  /api/notes/:id` honours `expected_version` (preferred) and the older
+  `expected_updated_at`; a 409 carries the current note in `note`. The editor
+  never overwrites on a 409: it three-way merges (`public/note-merge.js`, unit
+  tests in `test/note-merge.test.js`) and retries. Shared notes autosave while
+  open ("LIVE CO-EDITING" in `public/app.js`); presence is the only inbound
+  WebSocket message (`{type:'presence', noteId}`). Clients that must overwrite
+  omit both expectations.
 - Schema changes go in `database.js` `initialize()` (ordered, awaited before
   `listen`); one-off data repairs are tracked in `schema_meta`.
 - Upgrade notes for operators live in README → "Upgrading an existing installation".

@@ -206,8 +206,6 @@
     "confirm_export": "Vil du eksportere en sikkerhedskopi af alle dine noter?",
     "export_preparing": "Forbereder sikkerhedskopi…",
     "export_failed_login": "Kunne ikke eksportere sikkerhedskopi. Kontrollér, at du er logget ind.",
-    "conflict_changed_elsewhere": "Noten er blevet ændret på en anden enhed, siden du åbnede den.",
-    "overwrite": "Overskriv",
     "conflict_reopen": "Noten er blevet ændret på en anden enhed. Luk og åbn den igen."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Netværksfejl. Prøv igen."
+  },
+  "collab": {
+    "also_here": "også her nu",
+    "autosave": "Gemmes automatisk",
+    "saving": "Gemmer…",
+    "saved": "Gemt",
+    "retrying": "Ikke gemt – prøver igen…",
+    "no_longer_editable": "Noten kan ikke længere gemmes. Den kan være slettet, eller du har ikke længere ret til at redigere den."
   }
 }

@@ -117,6 +117,19 @@ async function initialize() {
   await ensureColumn('users', 'reset_token_expires', 'DATETIME');
   await ensureColumn('users', 'background_theme', "TEXT DEFAULT 'default'");
 
+  // Per-note version counter. updated_at only has 1-second resolution, so two
+  // saves in the same second cannot be told apart; clients doing three-way
+  // merges need a reliable counter. A trigger (rather than bumping in the PUT
+  // route) makes every write path count - AI commands and others included.
+  // Pin, soft-delete and restore deliberately do not touch these columns, so
+  // they do not bump the version.
+  await ensureColumn('notes', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  await runAsync(`CREATE TRIGGER IF NOT EXISTS notes_bump_version
+    AFTER UPDATE OF title, content, color, is_checklist, checklist_items, is_archived, images, processing_status ON notes
+    BEGIN
+      UPDATE notes SET version = OLD.version + 1 WHERE id = NEW.id;
+    END`);
+
   // Indexes (idempotent). Created after the migrations so they can reference
   // migrated columns on a fresh database too.
   // The list queries always filter on owner + archived + not-deleted together.

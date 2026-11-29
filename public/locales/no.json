@@ -206,8 +206,6 @@
     "confirm_export": "Vil du eksportere en sikkerhetskopi av alle notatene dine?",
     "export_preparing": "Forbereder sikkerhetskopi…",
     "export_failed_login": "Kunne ikke eksportere sikkerhetskopi. Sjekk at du er logget inn.",
-    "conflict_changed_elsewhere": "Notatet er endret på en annen enhet siden du åpnet det.",
-    "overwrite": "Overskriv",
     "conflict_reopen": "Notatet er endret på en annen enhet. Lukk og åpne det på nytt."
   },
   "attribution": {
@@ -226,5 +224,13 @@
   },
   "errors": {
     "network_error": "Nettverksfeil. Prøv igjen."
+  },
+  "collab": {
+    "also_here": "også her nå",
+    "autosave": "Lagres automatisk",
+    "saving": "Lagrer…",
+    "saved": "Lagret",
+    "retrying": "Ikke lagret – prøver igjen…",
+    "no_longer_editable": "Notatet kan ikke lenger lagres. Det kan ha blitt slettet, eller du har ikke lenger rett til å redigere det."
   }
 }

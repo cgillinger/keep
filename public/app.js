@@ -306,7 +306,10 @@ async function changeLanguage(locale) {
 let currentUser = null;
 let notes = [];
 let currentEditingNote = null;
-let originalEditState = null; // Store original values to detect changes
+let originalEditState = null; // payloadKey() of what the server holds for the open note; differs from the editor = unsaved changes
+// The server version the editor is synced with: { state, version }. Base for
+// the three-way merge when someone else saves the note (see LIVE CO-EDITING).
+let editBase = null;
 let editingColor = null; // Colour chosen in the edit modal; only written to the note on save
 let snapshotLocked = false; // Prevent false-positive dirty detection during initialization
 let selectedColor = '#ffffff';
@@ -520,6 +523,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   await Promise.all([i18nReady, fetchCSRFToken(), checkAuth(i18nReady)]);
 
   setupColorPickers();
+  setupLiveEditing();
   setupDialogFocus();
 
   // Paste-to-upload: images pasted from the clipboard land in the note
@@ -799,6 +803,7 @@ function resetClientState() {
   originalEditState = null;
   editingColor = null;
   snapshotLocked = false;
+  resetLiveEditState();
   selectedColor = '#ffffff';
   isChecklistMode = false;
   newNoteImages = [];
@@ -1046,9 +1051,18 @@ function connectWebSocket() {
     if (wsHasConnectedBefore) {
       // We may have missed broadcasts while disconnected: refetch quietly.
       invalidateNotesCache();
-      loadNotes({ forceRefresh: true, showLoading: false });
+      Promise.resolve(loadNotes({ forceRefresh: true, showLoading: false })).then(() => {
+        // An open editor missed them too: merge in what the fresh list holds.
+        const fresh = currentEditingNote && notes.find(n => n.id === currentEditingNote.id);
+        if (fresh) receiveRemoteForEditor(fresh);
+      }).catch(() => {});
     }
     wsHasConnectedBefore = true;
+    // Presence is per socket, so a new socket has to announce the open note again.
+    if (currentEditingNote) sendPresence(currentEditingNote.id);
+    // A save that failed while offline can go through now.
+    liveRetryDelay = 0;
+    scheduleLiveSave();
   };
 
   socket.onmessage = (event) => {
@@ -1058,6 +1072,8 @@ function connectWebSocket() {
 
       if (data.type === 'note_created' || data.type === 'note_updated') {
         const incoming = data.note;
+        // The note is open in the editor: merge the change into what is being typed.
+        if (currentEditingNote && incoming.id === currentEditingNote.id) receiveRemoteForEditor(incoming);
         const existingIndex = notes.findIndex(n => n.id === incoming.id);
         // Drop notes that don't belong in the current view (e.g. the owner
         // archived a shared note in another session, or an own note arrives
@@ -1114,6 +1130,8 @@ function connectWebSocket() {
             if (pinBtn) pinBtn.textContent = data.is_pinned ? '📍' : '📌';
           }
         }
+      } else if (data.type === 'note_presence') {
+        if (currentEditingNote && data.noteId === currentEditingNote.id) renderPresence(data.users);
       } else if (data.type === 'note_deleted' || data.type === 'note_unshared') {
         applyLocalNoteRemoval(data.noteId);
       } else if (data.type === 'note_shared') {
@@ -2117,6 +2135,463 @@ async function saveNote() {
   }
 }
 
+// ===== LIVE CO-EDITING =====
+// Two people (or two devices) can have the same note open. Every save is
+// guarded by the note's version; when someone else saved first, their version
+// is merged into the editor (NoteMerge, see note-merge.js) instead of one save
+// overwriting the other. That applies to every note. Notes that are shared
+// additionally save themselves while you type, so the other person sees the
+// changes as they happen; private notes keep the explicit "Update" button.
+const LIVE_SAVE_IDLE_MS = 800;      // save this long after the last keystroke...
+const LIVE_SAVE_MAX_WAIT_MS = 3000; // ...but at least this often while typing non-stop
+const LIVE_SAVE_MIN_GAP_MS = 2000;  // never more often than this (API rate limit: 100/min per IP)
+let liveSaveTimer = null;
+let liveDirtySince = 0;
+let liveLastSaveAt = 0;
+let liveRetryDelay = 0;
+let liveSaveBlocked = false;   // the server refused (no longer editable): stop trying
+let liveStatus = '';           // '', 'saving', 'saved', 'retry'
+let isClosingLive = false;
+let editSaveChain = Promise.resolve(); // saves of the open note run one at a time
+let editSavesInFlight = 0;
+let editorComposing = false;   // an IME composition is in progress in the editor
+let queuedRemoteNote = null;   // arrived during a save/composition; merged right after
+let presentUsers = [];         // others who have the open note open right now
+
+function resetLiveEditState() {
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = null;
+  liveDirtySince = 0;
+  liveLastSaveAt = 0;
+  liveRetryDelay = 0;
+  liveSaveBlocked = false;
+  liveStatus = '';
+  editorComposing = false;
+  queuedRemoteNote = null;
+  presentUsers = [];
+  editBase = null;
+}
+
+// Checklist items the way the editor reads them back (getChecklistItems), so a
+// server note and the form compare equal when nothing was edited.
+function normalizeChecklistItems(items) {
+  const out = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    const text = String((item && item.text) || '').trim();
+    if (!text) continue;
+    if (isHeaderItem(item)) {
+      out.push({ text, checked: false, isHeader: true });
+      continue;
+    }
+    const entry = { text, checked: !!item.checked };
+    if (Number.isInteger(item.confidence) && item.confidence >= 1 && item.confidence <= 10) entry.confidence = item.confidence;
+    out.push(entry);
+  }
+  return out;
+}
+
+// A note from the server as a merge state.
+function noteToState(note) {
+  let items = note.checklist_items;
+  if (typeof items === 'string') {
+    try { items = JSON.parse(items); } catch (e) { items = null; }
+  }
+  const isChecklist = !!(note.is_checklist && items);
+  return {
+    title: String(note.title || '').trim(),
+    content: String(note.content || '').replace(/\r\n?/g, '\n'),
+    is_checklist: isChecklist,
+    items: isChecklist ? normalizeChecklistItems(items) : [],
+    color: note.color,
+    images: Array.isArray(note.images) ? [...note.images] : []
+  };
+}
+
+// The editor as a merge state. Images marked for removal still count as
+// present: they only leave the note when the editor is closed or saved.
+function readEditorState() {
+  const isChecklist = document.getElementById('edit-checklist-container').style.display !== 'none';
+  return {
+    title: document.getElementById('edit-note-title').value.trim(),
+    content: document.getElementById('edit-note-content').value,
+    is_checklist: isChecklist,
+    items: isChecklist ? getChecklistItems('edit-checklist-items') : [],
+    color: editingColor || currentEditingNote.color,
+    images: [...editNoteImages, ...editNoteRemovedImages]
+  };
+}
+
+function statePayload(state, isArchived, images) {
+  return {
+    title: state.title.trim(),
+    content: state.content.trim(),
+    color: state.color,
+    is_checklist: state.is_checklist,
+    checklist_items: state.is_checklist ? state.items : null,
+    is_archived: isArchived,
+    images: images || state.images
+  };
+}
+
+// What a save would send. `final` drops the images marked for removal; the
+// saves made while typing keep them, so the removal can still be undone.
+function buildEditPayload(final) {
+  return statePayload(readEditorState(), currentEditingNote.is_archived, final ? [...editNoteImages] : null);
+}
+
+// Canonical string of a payload, for "is there anything to save?" comparisons.
+function payloadKey(p) {
+  return JSON.stringify([
+    p.title, p.content, p.color, !!p.is_checklist,
+    (p.checklist_items || []).map(i => [i.text, !!i.checked, i.isHeader === true, i.confidence || 0]),
+    !!p.is_archived, p.images || []
+  ]);
+}
+
+function editChecklistRowHTML(item, canEdit) {
+  if (isHeaderItem(item)) {
+    return `
+      <div class="checklist-item checklist-header" data-header="true">
+        <input type="text" value="${escapeHtml(item.text)}" ${!canEdit ? 'disabled' : ''}>
+        <button data-action="removeEditChecklistItem"${canEdit ? '' : ' style="display:none"'}>×</button>
+      </div>
+    `;
+  }
+  const confAttr = Number.isInteger(item.confidence) ? ` data-confidence="${item.confidence}"` : '';
+  return `
+      <div class="checklist-item"${confAttr}>
+        <input type="checkbox" ${item.checked ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>
+        <input type="text" value="${escapeHtml(item.text)}" ${!canEdit ? 'disabled' : ''}>
+        ${confidenceBadgeHTML(item.confidence)}
+        <button data-action="removeEditChecklistItem"${canEdit ? '' : ' style="display:none"'}>×</button>
+      </div>
+    `;
+}
+
+function canEditOpenNote() {
+  return !!currentEditingNote && (!currentEditingNote.isShared || currentEditingNote.permission === 'edit');
+}
+
+// Shared notes save themselves while the editor is open.
+function liveEditActive() {
+  if (!currentEditingNote || !editBase || liveSaveBlocked || !canEditOpenNote()) return false;
+  if (currentEditingNote.isShared) return true;
+  const listed = notes.find(n => n.id === currentEditingNote.id) || currentEditingNote;
+  return listed.share_count > 0;
+}
+
+// Set a field's text without losing the caret of whoever is typing in it.
+function setFieldValue(el, value, mapOffset) {
+  if (el.value === value) return;
+  const focused = document.activeElement === el;
+  const start = el.selectionStart, end = el.selectionEnd, scrollTop = el.scrollTop;
+  el.value = value;
+  if (focused && start !== null) {
+    const map = mapOffset || ((o) => Math.min(o, value.length));
+    try { el.setSelectionRange(map(start), map(end)); } catch (e) { /* not a text field */ }
+  }
+  el.scrollTop = scrollTop;
+}
+
+// Bring the checklist rows in line with the merged items. Rows the local user
+// already has are kept as they are (focus, caret and half-typed text survive);
+// only rows that are new from the other side are created, and rows the other
+// side removed are dropped. Empty rows (being typed into) stay where they are.
+function reconcileChecklistRows(merged, canEdit) {
+  const container = document.getElementById('edit-checklist-items');
+  const textOf = (row) => row.querySelector('input[type="text"]');
+  const localRows = [...container.querySelectorAll('.checklist-item')].filter(row => textOf(row).value.trim());
+  const used = new Set();
+
+  const desired = merged.items.map((item, i) => {
+    const li = merged.localIndex[i];
+    let row = li >= 0 ? localRows[li] : null;
+    const sameKind = row
+      && (row.dataset.header === 'true') === (item.isHeader === true)
+      && (parseInt(row.dataset.confidence, 10) || 0) === (item.confidence || 0);
+    if (sameKind) {
+      const input = textOf(row);
+      if (input.value.trim() !== item.text) setFieldValue(input, item.text);
+      const box = row.querySelector('input[type="checkbox"]');
+      if (box && box.checked !== !!item.checked) box.checked = !!item.checked;
+    } else {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = editChecklistRowHTML(item, canEdit).trim();
+      row = tpl.content.firstElementChild;
+    }
+    used.add(row);
+    return row;
+  });
+
+  localRows.forEach(row => { if (!used.has(row)) row.remove(); });
+
+  // Existing rows are already in the right relative order, so they are never
+  // moved (moving a focused input would blur it); new rows are slotted in.
+  let cursor = container.firstElementChild;
+  for (const row of desired) {
+    if (row.parentNode === container) {
+      cursor = row.nextElementSibling;
+    } else {
+      container.insertBefore(row, cursor);
+    }
+  }
+}
+
+// Write a merge result into the editor, touching only what actually differs
+// from what is there (`local`).
+function applyMergedState(merged, local) {
+  const canEdit = canEditOpenNote();
+  if (merged.title !== local.title) setFieldValue(document.getElementById('edit-note-title'), merged.title);
+
+  if (merged.color !== local.color) {
+    editingColor = merged.color;
+    document.getElementById('modal-content').style.backgroundColor = getThemeAwareColor(merged.color);
+  }
+
+  // Images. The arrays are changed in place: an upload in progress holds on to them.
+  const removed = editNoteRemovedImages.filter(img => merged.images.includes(img));
+  const active = merged.images.filter(img => !removed.includes(img));
+  if (JSON.stringify(active) !== JSON.stringify(editNoteImages) || removed.length !== editNoteRemovedImages.length) {
+    editNoteImages.splice(0, editNoteImages.length, ...active);
+    editNoteRemovedImages.splice(0, editNoteRemovedImages.length, ...removed);
+    document.getElementById('edit-images-container').style.display = (active.length || removed.length) ? 'block' : 'none';
+    renderImagePreview('edit-images-preview', editNoteImages, canEdit);
+  }
+
+  const container = document.getElementById('edit-checklist-container');
+  const contentEl = document.getElementById('edit-note-content');
+  const itemsEl = document.getElementById('edit-checklist-items');
+  if (merged.is_checklist !== local.is_checklist) {
+    // The other side switched between text and checklist.
+    container.style.display = merged.is_checklist ? 'block' : 'none';
+    contentEl.style.display = merged.is_checklist ? 'none' : 'block';
+    document.getElementById('edit-checklist-toggle').textContent = merged.is_checklist ? '☑' : '☐';
+    itemsEl.innerHTML = merged.is_checklist ? merged.items.map(item => editChecklistRowHTML(item, canEdit)).join('') : '';
+    contentEl.value = merged.content;
+  } else if (merged.is_checklist) {
+    reconcileChecklistRows(merged, canEdit);
+    if (merged.content !== local.content) contentEl.value = merged.content;
+  } else {
+    setFieldValue(contentEl, merged.content, merged.mapOffset);
+  }
+}
+
+// Merge a newer server version of the open note into the editor. Returns false
+// when it is not newer than what the editor is already synced with (our own
+// save echoed back over the WebSocket, or a stale broadcast).
+function mergeRemoteIntoEditor(remoteNote) {
+  if (!currentEditingNote || !editBase || remoteNote.id !== currentEditingNote.id) return false;
+  if (!(remoteNote.version > editBase.version)) return false;
+  const remote = noteToState(remoteNote);
+  const local = readEditorState();
+  applyMergedState(NoteMerge.mergeNote(editBase.state, local, remote), local);
+  adoptServerNote(remoteNote, payloadKey(statePayload(remote, remoteNote.is_archived)));
+  return true;
+}
+
+// The editor is now based on this server version.
+function adoptServerNote(serverNote, syncedKey) {
+  editBase = { state: noteToState(serverNote), version: serverNote.version };
+  for (const field of ['version', 'updated_at', 'is_archived', 'title', 'content', 'color', 'is_checklist', 'checklist_items', 'images']) {
+    if (field in serverNote) currentEditingNote[field] = serverNote[field];
+  }
+  originalEditState = syncedKey;
+  snapshotLocked = true;
+}
+
+// A change to the open note arrived (WebSocket, or a refreshed list).
+function receiveRemoteForEditor(note) {
+  if (!currentEditingNote || note.id !== currentEditingNote.id) return;
+  if (editSavesInFlight > 0 || editorComposing) {
+    // Mid-save we cannot tell our own echo from someone else's change, and
+    // rewriting a field mid-composition would break the input. Merge right after.
+    if (!queuedRemoteNote || note.version > queuedRemoteNote.version) queuedRemoteNote = note;
+    return;
+  }
+  if (mergeRemoteIntoEditor(note)) scheduleLiveSave();
+}
+
+function drainQueuedRemote() {
+  if (!queuedRemoteNote || editSavesInFlight > 0 || editorComposing) return;
+  const note = queuedRemoteNote;
+  queuedRemoteNote = null;
+  receiveRemoteForEditor(note);
+}
+
+// Save the open note. Never overwrites someone else's save: if the note has
+// moved on, their version is merged into the editor and the save is retried
+// with the combined result. Resolves to { ok, result } / { ok: false, status }
+// / { gone: true } (the editor was closed or switched notes meanwhile).
+// `final` and `isArchived`: see buildEditPayload / the archive button.
+function saveEditedNote({ final = true, isArchived } = {}) {
+  const noteId = currentEditingNote.id;
+  const stillOpen = () => !!currentEditingNote && currentEditingNote.id === noteId && !!editBase;
+  const run = async () => {
+    if (!stillOpen()) return { ok: false, gone: true };
+    editSavesInFlight++;
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const payload = buildEditPayload(final);
+        if (isArchived !== undefined) payload.is_archived = isArchived;
+        const response = await apiFetch(`/api/notes/${noteId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...payload,
+            // Optimistic concurrency: the server rejects (409) if the note
+            // changed since the version this editor is based on.
+            expected_version: editBase.version > 0 ? editBase.version : undefined,
+            expected_updated_at: currentEditingNote.updated_at
+          })
+        });
+
+        if (response.ok) {
+          const result = await response.json();
+          if (stillOpen()) {
+            const savedImages = Array.isArray(result.images) ? result.images : [];
+            if (JSON.stringify(savedImages) !== JSON.stringify(payload.images)) {
+              // The server dropped duplicate images: follow it.
+              const removed = final ? [] : editNoteRemovedImages.filter(img => savedImages.includes(img));
+              editNoteImages.splice(0, editNoteImages.length, ...savedImages.filter(img => !removed.includes(img)));
+              editNoteRemovedImages.splice(0, editNoteRemovedImages.length, ...removed);
+              renderImagePreview('edit-images-preview', editNoteImages, true);
+            }
+            adoptServerNote(result, payloadKey({ ...payload, images: savedImages }));
+          }
+          applyLocalNoteChange(result);
+          return { ok: true, result };
+        }
+        if (response.status === 409) {
+          const body = await response.json().catch(() => null);
+          if (!stillOpen()) return { ok: false, gone: true };
+          if (body && body.note && mergeRemoteIntoEditor(body.note)) continue;
+        }
+        return { ok: false, status: response.status };
+      }
+      return { ok: false, status: 409 };
+    } finally {
+      editSavesInFlight--;
+      drainQueuedRemote();
+    }
+  };
+  const done = editSaveChain.then(run, run);
+  editSaveChain = done.catch(() => {});
+  return done;
+}
+
+// Something in the editor may have changed: save soon (shared notes only).
+function scheduleLiveSave() {
+  if (!liveEditActive()) return;
+  const now = Date.now();
+  if (!liveDirtySince) liveDirtySince = now;
+  const wanted = Math.min(now + LIVE_SAVE_IDLE_MS, liveDirtySince + LIVE_SAVE_MAX_WAIT_MS);
+  const at = Math.max(wanted, liveLastSaveAt + LIVE_SAVE_MIN_GAP_MS, now + liveRetryDelay);
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = setTimeout(runLiveSave, Math.max(0, at - now));
+}
+
+const liveEditorDirty = () => payloadKey(buildEditPayload(false)) !== originalEditState;
+
+async function runLiveSave() {
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = null;
+  if (!liveEditActive() || !snapshotLocked || isClosingLive) return;
+  liveDirtySince = 0;
+  if (!liveEditorDirty()) return;
+
+  const noteId = currentEditingNote.id;
+  liveLastSaveAt = Date.now();
+  setLiveStatus('saving');
+  let outcome;
+  try {
+    outcome = await saveEditedNote({ final: false });
+  } catch (error) {
+    console.error('Live save failed:', error);
+    outcome = { ok: false, status: 0 };
+  }
+  if (outcome.gone || !currentEditingNote || currentEditingNote.id !== noteId) return;
+
+  if (outcome.ok) {
+    liveRetryDelay = 0;
+    setLiveStatus('saved');
+  } else if (outcome.status === 403 || outcome.status === 404) {
+    // Signed out, or the note was deleted / our edit permission withdrawn.
+    // What is typed stays in the editor so it can be copied out.
+    liveSaveBlocked = true;
+    setLiveStatus('');
+    showToast(t(outcome.status === 403 ? 'messages.session_expired' : 'collab.no_longer_editable'), 'error');
+    return;
+  } else {
+    // Offline, rate-limited or a server error: keep the text and try again.
+    liveRetryDelay = Math.min((liveRetryDelay || 1000) * 2, 30000);
+    setLiveStatus('retry');
+  }
+  // Typed during the save, or the save has to be retried
+  if (liveEditActive() && liveEditorDirty()) scheduleLiveSave();
+}
+
+// Closing a co-edited note: save what is left, then close.
+async function flushLiveAndClose() {
+  if (isClosingLive) return;
+  isClosingLive = true;
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = null;
+  let outcome;
+  try {
+    outcome = await saveEditedNote({ final: true });
+  } catch (error) {
+    outcome = { ok: false, status: 0 };
+  } finally {
+    isClosingLive = false;
+  }
+  if (outcome.gone) return;
+  if (outcome.ok) forceCloseEditModal();
+  else showUnsavedChangesDialog(); // could not save: let the user stay or discard
+}
+
+function setLiveStatus(status) {
+  liveStatus = status;
+  updateCollabBar();
+}
+
+// The line in the editor that shows who else is here and the save state.
+function updateCollabBar() {
+  const bar = document.getElementById('edit-collab-bar');
+  if (!bar) return;
+  const live = liveEditActive();
+  const names = presentUsers.map(u => u.username).join(', ');
+  document.getElementById('edit-presence').textContent = names ? `👥 ${names} · ${t('collab.also_here')}` : '';
+  const statusKey = { saving: 'collab.saving', saved: 'collab.saved', retry: 'collab.retrying' }[liveStatus];
+  document.getElementById('edit-live-status').textContent = live ? t(statusKey || 'collab.autosave') : '';
+  bar.classList.toggle('hidden', !names && !live);
+}
+
+function renderPresence(users) {
+  presentUsers = (Array.isArray(users) ? users : []).filter(u => u && (!currentUser || u.id !== currentUser.id));
+  updateCollabBar();
+}
+
+// Tell the server which note this tab has open (null = none), so the others
+// who share it can see that we are here.
+function sendPresence(noteId) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  try { ws.send(JSON.stringify({ type: 'presence', noteId })); } catch (e) { /* socket closing */ }
+}
+
+function setupLiveEditing() {
+  const modal = document.getElementById('modal-content');
+  if (!modal) return;
+  // Any typing, ticking, adding/removing of rows, colour or image change.
+  // Capturing, because some handlers inside (the colour buttons) stop propagation.
+  for (const type of ['input', 'change', 'click']) modal.addEventListener(type, () => scheduleLiveSave(), true);
+  modal.addEventListener('compositionstart', () => { editorComposing = true; });
+  modal.addEventListener('compositionend', () => { editorComposing = false; drainQueuedRemote(); });
+  // Leaving the tab or app (phones may never come back to it): save now.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && liveSaveTimer) runLiveSave();
+  });
+  window.addEventListener('online', () => { liveRetryDelay = 0; scheduleLiveSave(); });
+}
+
 function openEditModal(noteId) {
   const note = notes.find(n => n.id === noteId);
   if (!note) return;
@@ -2124,6 +2599,8 @@ function openEditModal(noteId) {
   currentEditingNote = note;
   // The picked colour lives here until the note is saved; the list object stays untouched.
   editingColor = note.color;
+  resetLiveEditState();
+  editBase = { state: noteToState(note), version: Number.isInteger(note.version) ? note.version : 0 };
 
   document.getElementById('edit-note-title').value = note.title || '';
   document.getElementById('edit-note-content').value = note.content || '';
@@ -2152,25 +2629,7 @@ function openEditModal(noteId) {
     document.getElementById('edit-checklist-toggle').textContent = '☑';
 
     const container = document.getElementById('edit-checklist-items');
-    container.innerHTML = items.map((item, index) => {
-      if (isHeaderItem(item)) {
-        return `
-      <div class="checklist-item checklist-header" data-header="true">
-        <input type="text" value="${escapeHtml(item.text)}" ${!canEdit ? 'disabled' : ''}>
-        <button data-action="removeEditChecklistItem"${canEdit ? '' : ' style="display:none"'}>×</button>
-      </div>
-    `;
-      }
-      const confAttr = Number.isInteger(item.confidence) ? ` data-confidence="${item.confidence}"` : '';
-      return `
-      <div class="checklist-item"${confAttr}>
-        <input type="checkbox" ${item.checked ? 'checked' : ''} ${!canEdit ? 'disabled' : ''}>
-        <input type="text" value="${escapeHtml(item.text)}" ${!canEdit ? 'disabled' : ''}>
-        ${confidenceBadgeHTML(item.confidence)}
-        <button data-action="removeEditChecklistItem"${canEdit ? '' : ' style="display:none"'}>×</button>
-      </div>
-    `;
-    }).join('');
+    container.innerHTML = items.map(item => editChecklistRowHTML(item, canEdit)).join('');
   } else {
     document.getElementById('edit-checklist-container').style.display = 'none';
     document.getElementById('edit-note-content').style.display = 'block';
@@ -2193,17 +2652,17 @@ function openEditModal(noteId) {
 
   document.getElementById('edit-modal').classList.add('active');
 
-  // Take snapshot AFTER DOM is fully stabilized (double rAF)
+  sendPresence(note.id);
+  updateCollabBar();
+
+  // Take snapshot AFTER DOM is fully stabilized (double rAF). It is taken from
+  // the editor rather than from the note, so anything the form normalises on
+  // its own (trimmed text, dropped empty rows) never counts as an edit.
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      originalEditState = {
-        title: document.getElementById('edit-note-title').value,
-        content: document.getElementById('edit-note-content').value,
-        isChecklist: document.getElementById('edit-checklist-container').style.display !== 'none',
-        checklistItems: JSON.stringify(getChecklistItems('edit-checklist-items')),
-        images: [...editNoteImages],
-        color: note.color
-      };
+      // Closed again, another note opened, or a remote change already synced it
+      if (currentEditingNote !== note || snapshotLocked) return;
+      originalEditState = payloadKey(buildEditPayload(true));
       snapshotLocked = true;
     });
   });
@@ -2241,32 +2700,8 @@ function applyEditPermissionUI(note) {
 // Check if there are unsaved changes in the edit modal
 function hasUnsavedChanges() {
   // Don't report changes until snapshot is locked (after initialization)
-  if (!snapshotLocked || !currentEditingNote || !originalEditState) return false;
-
-  const currentTitle = document.getElementById('edit-note-title').value;
-  const currentContent = document.getElementById('edit-note-content').value;
-  const isChecklist = document.getElementById('edit-checklist-container').style.display !== 'none';
-
-  // Check title and content
-  if (currentTitle !== originalEditState.title) return true;
-  if (currentContent !== originalEditState.content) return true;
-
-  // Check colour
-  if (editingColor !== originalEditState.color) return true;
-
-  // Check checklist mode
-  if (isChecklist !== originalEditState.isChecklist) return true;
-
-  // Check checklist items if in checklist mode
-  if (isChecklist) {
-    const currentItems = JSON.stringify(getChecklistItems('edit-checklist-items'));
-    if (currentItems !== originalEditState.checklistItems) return true;
-  }
-
-  // Check images
-  if (JSON.stringify(editNoteImages) !== JSON.stringify(originalEditState.images)) return true;
-
-  return false;
+  if (!snapshotLocked || !currentEditingNote || originalEditState === null) return false;
+  return payloadKey(buildEditPayload(true)) !== originalEditState;
 }
 
 function closeEditModal(event) {
@@ -2282,7 +2717,9 @@ function closeEditModal(event) {
 
   // Check for unsaved changes
   if (hasUnsavedChanges()) {
-    showUnsavedChangesDialog();
+    // A co-edited note saves itself: finish that instead of asking.
+    if (liveEditActive()) flushLiveAndClose();
+    else showUnsavedChangesDialog();
     return;
   }
 
@@ -2292,10 +2729,13 @@ function closeEditModal(event) {
 
 function forceCloseEditModal() {
   document.getElementById('edit-modal').classList.remove('active');
+  if (currentEditingNote) sendPresence(null);
   currentEditingNote = null;
   originalEditState = null;
   editingColor = null;
   snapshotLocked = false;
+  resetLiveEditState();
+  updateCollabBar();
 }
 
 function showUnsavedChangesDialog() {
@@ -2340,68 +2780,33 @@ function discardChangesAndClose() {
   forceCloseEditModal();
 }
 
-async function updateNote(options = {}) {
-  if (!currentEditingNote) return;
-  const { force = false } = options;
-  // The conflict toast's "overwrite" must only ever act on this note
-  const noteId = currentEditingNote.id;
-
-  const title = document.getElementById('edit-note-title').value.trim();
-  const content = document.getElementById('edit-note-content').value.trim();
-  const isChecklist = document.getElementById('edit-checklist-container').style.display !== 'none';
-
-  let checklistItems = null;
-  if (isChecklist) {
-    checklistItems = getChecklistItems('edit-checklist-items');
-  }
-
-  if (isUpdatingNote) return;
+async function updateNote() {
+  if (!currentEditingNote || isUpdatingNote) return;
   isUpdatingNote = true;
   const updateBtn = document.getElementById('update-note-btn');
   setBtnBusy(updateBtn, t('messages.updating'));
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = null;
 
   try {
-    const response = await apiFetch(`/api/notes/${currentEditingNote.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        title,
-        content,
-        color: editingColor || currentEditingNote.color,
-        is_checklist: isChecklist,
-        checklist_items: checklistItems,
-        is_archived: currentEditingNote.is_archived,
-        images: editNoteImages,
-        // Optimistic concurrency: the server rejects (409) if the note changed
-        // since we loaded it, unless we explicitly overwrite.
-        expected_updated_at: force ? undefined : currentEditingNote.updated_at
-      })
-    });
-
-    if (response.ok) {
-      const result = await response.json();
-      if (result.duplicatesSkipped > 0) {
+    // If someone else saved meanwhile, their changes are merged in (see saveEditedNote).
+    const outcome = await saveEditedNote({ final: true });
+    if (outcome.gone) return;
+    if (outcome.ok) {
+      const skipped = outcome.result.duplicatesSkipped;
+      if (skipped > 0) {
         showToast(
-          result.duplicatesSkipped === 1
+          skipped === 1
             ? t('messages.duplicate_skipped')
-            : `${result.duplicatesSkipped} ${t('messages.duplicates_skipped')}`,
+            : `${skipped} ${t('messages.duplicates_skipped')}`,
           'info'
         );
       }
       forceCloseEditModal();
-      applyLocalNoteChange(result);
       showToast(t('messages.note_updated'), 'success');
-    } else if (response.status === 409) {
-      // Someone else (or another of our devices) saved this note after we
-      // opened it. Keep the editor open with our text and let the user decide.
-      showToast(t('messages.conflict_changed_elsewhere'), 'error', {
-        label: t('messages.overwrite'),
-        duration: 10000,
-        onClick: () => {
-          // Do nothing if the editor was closed or another note opened since
-          if (currentEditingNote && currentEditingNote.id === noteId) updateNote({ force: true });
-        }
-      });
-    } else if (response.status === 403) {
+    } else if (outcome.status === 409) {
+      showToast(t('messages.conflict_reopen'), 'error');
+    } else if (outcome.status === 403) {
       showToast(t('messages.session_expired'), 'error');
     } else {
       showToast(t('messages.update_note_failed'), 'error');
@@ -2555,35 +2960,21 @@ async function toggleArchiveNote() {
   setBtnBusy(archiveBtn);
 
   const willArchive = currentEditingNote.is_archived ? 0 : 1;
-  const noteId = currentEditingNote.id;
 
-  // Archive the note as it currently looks in the editor, so unsaved edits are
-  // saved along with it instead of being thrown away.
-  const isChecklist = document.getElementById('edit-checklist-container').style.display !== 'none';
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = null;
 
   try {
-    const response = await apiFetch(`/api/notes/${noteId}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        title: document.getElementById('edit-note-title').value.trim(),
-        content: document.getElementById('edit-note-content').value.trim(),
-        color: editingColor || currentEditingNote.color,
-        is_checklist: isChecklist ? 1 : 0,
-        checklist_items: isChecklist ? getChecklistItems('edit-checklist-items') : null,
-        is_archived: willArchive,
-        images: editNoteImages,
-        expected_updated_at: currentEditingNote.updated_at
-      })
-    });
-
-    if (response.ok) {
-      const result = await response.json();
+    // Archive the note as it currently looks in the editor, so unsaved edits are
+    // saved along with it instead of being thrown away.
+    const outcome = await saveEditedNote({ final: true, isArchived: willArchive });
+    if (outcome.gone) return;
+    if (outcome.ok) {
       forceCloseEditModal();
-      applyLocalNoteChange(result);
       showToast(willArchive ? t('messages.note_archived') : t('messages.note_unarchived'), 'success');
-    } else if (response.status === 409) {
+    } else if (outcome.status === 409) {
       showToast(t('messages.conflict_reopen'), 'error');
-    } else if (response.status === 403) {
+    } else if (outcome.status === 403) {
       showToast(t('messages.session_expired'), 'error');
     } else {
       showToast(t('messages.archive_note_failed'), 'error');
@@ -3642,6 +4033,7 @@ async function uploadNoteImages(files, context) {
         document.getElementById('edit-images-container').style.display = 'block';
         const canEdit = !currentEditingNote || !currentEditingNote.isShared || currentEditingNote.permission === 'edit';
         renderImagePreview('edit-images-preview', editNoteImages, canEdit);
+        scheduleLiveSave(); // the upload finished long after the click that started it
       } else {
         document.getElementById('images-container').style.display = 'block';
         renderImagePreview('images-preview', newNoteImages, true);
