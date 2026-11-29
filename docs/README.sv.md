@@ -4,7 +4,7 @@
 
 ### En privat, självhostad Google Keep-alternativ
 
-[![Version](https://img.shields.io/badge/version-1.5.0-blue?style=for-the-badge)](https://github.com/cgillinger/keep/releases)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue?style=for-the-badge)](https://github.com/cgillinger/keep/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](../LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20.17--339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Docker](https://img.shields.io/badge/docker-supported-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/)
@@ -1215,13 +1215,21 @@ Total kodbas: ~7,000 rader (utan dependencies)
 
 ## 📝 Changelog
 
-### Osläppt
+### Version 1.6.0 (2026-11-29)
 
+Arbeta i samma anteckning samtidigt.
+
+**Nytt:**
 - 👥 Samredigering av delade anteckningar: sparas automatiskt medan man skriver, den andras ändringar syns i den öppna redigeringsrutan, samtidiga ändringar slås ihop i stället för att skriva över varandra, och redigeringsrutan visar vem mer som har anteckningen öppen
+- 📱 Appen uppdaterar sig själv: efter en serveruppgradering märker en öppen sida (även installerad app i mobilen) det nya bygget och laddar om så snart inget är öppet eller halvskrivet. Fungerar från och med nästa uppgradering, eftersom den öppna sidan behöver den här versionen för att göra det
+
+**Rättningar:**
 - 🔄 En anteckning som ändrats på annat håll (annan enhet, AI-kommando) frågar inte längre om överskrivning vid sparning; ändringarna slås ihop
-- 🗄️ Anteckningar har en versionsräknare (`version`, läggs till automatiskt vid första start). Efter uppgradering bör alla ladda om sidan: en flik som kör den gamla koden kan skriva över en medredigerares ändringar
-- 📱 Appen uppdaterar sig själv: efter en serveruppgradering märker en öppen sida (även installerad app i mobilen) det nya bygget och laddar om så snart inget är öppet eller halvskrivet. Gäller från uppgraderingen efter den här, eftersom den öppna sidan behöver den här koden för att göra det
 - 🖼️ Anteckningskorten behåller sina inlästa bilder när anteckningen sparas, i stället för att läsa in dem igen vid varje sparning
+
+**Uppgradering:**
+- 🗄️ Anteckningar får en versionsräknare (`version`), som läggs till automatiskt vid första start. Äldre versioner ignorerar den, så en återgång till 1.5.0 kräver ingen återställning av databasen
+- 🔁 Alla bör ladda om sidan en gång efter uppgradering till 1.6.0: en flik som fortfarande kör 1.5.0 kan skriva över en medredigerares ändringar
 
 ### Version 1.5.0 (2026-11-26)
 
@@ -1359,7 +1367,7 @@ Keep Clone är särskilt designad för familjer som vill:
 
 **Byggd med ❤️ för familjer som värdesätter integritet och enkelhet.**
 
-**v1.5.0** · [Changelog](#-changelog) · [Licens](../LICENSE) · [Dokumentation](#-dokumentation)
+**v1.6.0** · [Changelog](#-changelog) · [Licens](../LICENSE) · [Dokumentation](#-dokumentation)
 
 [⬆ Tillbaka till toppen](#keep-clone---svenska) · [🇬🇧 English](../README.md)
 
