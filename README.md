@@ -4,7 +4,7 @@
 
 ### A Private, Self-Hosted Google Keep Alternative
 
-[![Version](https://img.shields.io/badge/version-1.5.0-blue?style=for-the-badge)](https://github.com/cgillinger/keep/releases)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue?style=for-the-badge)](https://github.com/cgillinger/keep/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20.17-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Docker](https://img.shields.io/badge/docker-supported-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://hub.docker.com/)
@@ -1260,13 +1260,21 @@ Total codebase: ~7,000 lines (excluding dependencies)
 
 ## 📝 Changelog
 
-### Unreleased
+### Version 1.6.0 (2026-11-29)
 
+Working in the same note at the same time.
+
+**New:**
 - 👥 Live co-editing of shared notes: autosave while typing, the other person's changes appear in the open editor, simultaneous edits are merged instead of overwriting each other, and the editor shows who else has the note open
+- 📱 The app updates itself: after a server upgrade, an open page (also an installed app on a phone) notices the new build and reloads as soon as nothing is open or half-written. Works from the next upgrade on, since the open page needs this version to do it
+
+**Fixes:**
 - 🔄 Saving a note that changed elsewhere (another device, an AI command) no longer asks to overwrite; the changes are merged
-- 🗄️ Notes have a `version` counter (added automatically on first start). After upgrading, everyone should reload the page: a tab still running the old code can overwrite a co-editor's changes
-- 📱 The app updates itself: after a server upgrade, an open page (also an installed app on a phone) notices the new build and reloads as soon as nothing is open or half-written. Takes effect from the upgrade after this one, since the open page needs this code to do it
 - 🖼️ Note cards keep their loaded images when the note is saved, instead of loading them again on every save
+
+**Upgrading:**
+- 🗄️ Notes get a `version` counter, added automatically on first start. Older versions ignore it, so rolling back to 1.5.0 needs no database restore
+- 🔁 Everyone should reload the page once after upgrading to 1.6.0: a tab still running 1.5.0 can overwrite a co-editor's changes
 
 ### Version 1.5.0 (2026-11-26)
 
@@ -1404,7 +1412,7 @@ Keep Clone is specially designed for families who want to:
 
 **Built with ❤️ for families who value privacy and simplicity.**
 
-**v1.5.0** · [Changelog](#-changelog) · [License](./LICENSE) · [Documentation](#-documentation)
+**v1.6.0** · [Changelog](#-changelog) · [License](./LICENSE) · [Documentation](#-documentation)
 
 [⬆ Back to top](#keep-clone)
 
