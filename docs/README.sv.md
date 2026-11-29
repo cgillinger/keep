@@ -1220,6 +1220,8 @@ Total kodbas: ~7,000 rader (utan dependencies)
 - 👥 Samredigering av delade anteckningar: sparas automatiskt medan man skriver, den andras ändringar syns i den öppna redigeringsrutan, samtidiga ändringar slås ihop i stället för att skriva över varandra, och redigeringsrutan visar vem mer som har anteckningen öppen
 - 🔄 En anteckning som ändrats på annat håll (annan enhet, AI-kommando) frågar inte längre om överskrivning vid sparning; ändringarna slås ihop
 - 🗄️ Anteckningar har en versionsräknare (`version`, läggs till automatiskt vid första start). Efter uppgradering bör alla ladda om sidan: en flik som kör den gamla koden kan skriva över en medredigerares ändringar
+- 📱 Appen uppdaterar sig själv: efter en serveruppgradering märker en öppen sida (även installerad app i mobilen) det nya bygget och laddar om så snart inget är öppet eller halvskrivet. Gäller från uppgraderingen efter den här, eftersom den öppna sidan behöver den här koden för att göra det
+- 🖼️ Anteckningskorten behåller sina inlästa bilder när anteckningen sparas, i stället för att läsa in dem igen vid varje sparning
 
 ### Version 1.5.0 (2026-11-26)
 

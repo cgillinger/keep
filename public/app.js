@@ -1058,6 +1058,8 @@ function connectWebSocket() {
       }).catch(() => {});
     }
     wsHasConnectedBefore = true;
+    // The server may have been upgraded while we were away (every deploy drops the socket).
+    checkForNewBuild();
     // Presence is per socket, so a new socket has to announce the open note again.
     if (currentEditingNote) sendPresence(currentEditingNote.id);
     // A save that failed while offline can go through now.
@@ -1504,7 +1506,23 @@ function noteMatchesSearch(note) {
   return Array.isArray(items) && items.some(item => String(item && item.text || '').toLowerCase().includes(q));
 }
 
-function updateSingleNote(note) {
+// Images that are already loaded in the old card are moved into the new one
+// instead of being created again. A co-edited note is saved every couple of
+// seconds, and re-creating its <img> elements each time made the browser load
+// and decode the pictures over and over.
+function reuseLoadedImages(oldCard, newCard) {
+  const loaded = new Map();
+  oldCard.querySelectorAll('.note-images img').forEach(img => {
+    if (img.complete && img.naturalWidth > 0) loaded.set(img.getAttribute('src'), img);
+  });
+  newCard.querySelectorAll('.note-images img').forEach(img => {
+    const old = loaded.get(img.getAttribute('src'));
+    if (old) { loaded.delete(img.getAttribute('src')); img.replaceWith(old); }
+  });
+}
+
+// `toTop` moves the card first in its grid (our own save: newest first).
+function updateSingleNote(note, { toTop = false } = {}) {
   if (!noteMatchesSearch(note)) {
     removeSingleNote(note.id);
     return;
@@ -1520,31 +1538,25 @@ function updateSingleNote(note) {
   // lingers next to the note (and counts as a child in updateSectionVisibility).
   document.querySelectorAll('#notes-grid > p, #pinned-notes-grid > p').forEach(p => p.remove());
 
-  // Find existing card
-  const existingCard = container.querySelector(`[data-note-id="${note.id}"]`);
+  // Find existing card (it may sit in the other grid if the pin changed)
+  const existingCard = document.querySelector(`.note-card[data-note-id="${note.id}"]`);
 
-  // Render note HTML
-  const noteHtml = renderNoteHTML(note);
+  const tempDiv = document.createElement('div');
+  tempDiv.innerHTML = renderNoteHTML(note);
+  const newCard = tempDiv.firstElementChild;
+  if (existingCard) reuseLoadedImages(existingCard, newCard);
 
-  if (existingCard) {
-    // Update existing card
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = noteHtml;
-    const newCard = tempDiv.firstElementChild;
+  if (existingCard && existingCard.parentNode === container && !(toTop && container.firstElementChild !== existingCard)) {
+    // Update the card where it is
     existingCard.replaceWith(newCard);
-
-    // Re-calculate grid span for the updated card
-    scheduleCardLayout([newCard]);
   } else {
-    // Add new card at the beginning
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = noteHtml;
-    const newCard = tempDiv.firstElementChild;
+    // New card, or one that has to move: put it at the beginning
+    if (existingCard) existingCard.remove();
     container.insertBefore(newCard, container.firstChild);
-
-    // Calculate grid span for new card
-    scheduleCardLayout([newCard]);
   }
+
+  // (Re-)calculate grid span for the card
+  scheduleCardLayout([newCard]);
 
   // Update section visibility
   updateSectionVisibility();
@@ -1941,9 +1953,8 @@ function applyLocalNoteChange(note) {
     // share_count) that the raw row from the server doesn't carry.
     const merged = idx >= 0 ? { ...notes[idx], ...note } : note;
     if (idx >= 0) notes[idx] = merged; else notes.unshift(merged);
-    // The card may have to move between the pinned and regular grids.
-    removeSingleNote(merged.id);
-    updateSingleNote(merged);
+    // The card may have to move between the pinned and regular grids, and goes first.
+    updateSingleNote(merged, { toTop: true });
   }
   syncCurrentViewCache();
 }
@@ -2133,6 +2144,48 @@ async function saveNote() {
     isSavingNote = false;
     clearBtnBusy(saveBtn);
   }
+}
+
+// ===== AUTOMATIC UPDATE =====
+// A phone keeps the app open (or suspended) for days, so it would go on running
+// old code after the server was upgraded. Each built index.html carries a build
+// id; when the server reports a different one, the page reloads itself as soon
+// as that cannot cost the user anything (nothing open, nothing half-written).
+const APP_BUILD = document.querySelector('meta[name="kreep-build"]')?.content || null;
+let pendingBuild = null;
+let buildReloadTimer = null;
+
+async function checkForNewBuild() {
+  if (!APP_BUILD) return; // dev server without a build: nothing to compare
+  try {
+    const response = await fetch('/api/version', { cache: 'no-store' });
+    if (!response.ok) return;
+    const { build } = await response.json();
+    if (!build || build === APP_BUILD) return;
+    pendingBuild = build;
+    if (!buildReloadTimer) buildReloadTimer = setInterval(tryBuildReload, 5000);
+    tryBuildReload();
+  } catch (e) { /* offline: the next reconnect checks again */ }
+}
+
+function safeToReload() {
+  if (document.querySelector('.modal.active')) return false; // editor, sharing, settings, image viewer...
+  if (isSavingNote || newNoteImages.length > 0) return false;
+  const typed = ['new-note-title', 'new-note-content']
+    .some(id => (document.getElementById(id)?.value || '').trim() !== '');
+  const listed = [...document.querySelectorAll('#checklist-items input[type="text"]')].some(el => el.value.trim() !== '');
+  return !typed && !listed;
+}
+
+function tryBuildReload() {
+  if (!pendingBuild || !safeToReload()) return;
+  // Never reload twice for the same build: if the reload did not bring the new
+  // code (a proxy serving a stale page), looping would make the app unusable.
+  try {
+    if (sessionStorage.getItem('kreep-reloaded-for') === pendingBuild) { clearInterval(buildReloadTimer); return; }
+    sessionStorage.setItem('kreep-reloaded-for', pendingBuild);
+  } catch (e) { return; }
+  location.reload();
 }
 
 // ===== LIVE CO-EDITING =====
@@ -2736,6 +2789,7 @@ function forceCloseEditModal() {
   snapshotLocked = false;
   resetLiveEditState();
   updateCollabBar();
+  tryBuildReload(); // a new version was waiting for the editor to close
 }
 
 function showUnsavedChangesDialog() {

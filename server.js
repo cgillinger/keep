@@ -198,6 +198,14 @@ const passwordResetLimiter = rateLimit({
 // falling back to the source index.html in dev (no build run). index.html itself
 // is always revalidated; the hashed bundles it points to are cached immutably.
 const builtIndex = path.join(__dirname, 'public', 'dist', 'index.html');
+// Build id of the frontend being served (stamped into dist/index.html by
+// build.js); null without a build. Open pages poll it via /api/version to
+// notice an upgrade and reload themselves.
+let APP_BUILD = null;
+try {
+  const m = fs.readFileSync(builtIndex, 'utf8').match(/<meta name="kreep-build" content="([a-f0-9]+)">/);
+  if (m) APP_BUILD = m[1];
+} catch (e) { /* no dist build */ }
 app.get('/', (req, res, next) => {
   res.set('Cache-Control', 'no-cache');
   res.sendFile(builtIndex, (err) => {
@@ -1130,6 +1138,13 @@ app.post('/api/logout', requireAuth, (req, res) => {
     res.clearCookie('sessionId');
     res.json({ message: 'Utloggad' });
   });
+});
+
+// Which frontend build this server serves (see APP_BUILD). An open page asks
+// after every WebSocket reconnect and reloads itself when it runs another build.
+app.get('/api/version', requireAuth, apiLimiter, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ build: APP_BUILD });
 });
 
 app.get('/api/me', requireAuth, (req, res) => {
