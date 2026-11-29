@@ -52,6 +52,10 @@ Other things to know before changing the server:
   open ("LIVE CO-EDITING" in `public/app.js`); presence is the only inbound
   WebSocket message (`{type:'presence', noteId}`). Clients that must overwrite
   omit both expectations.
+- `build.js` stamps a build id into `dist/index.html`; open pages compare it with
+  `GET /api/version` after every WebSocket reconnect and reload themselves when
+  idle ("AUTOMATIC UPDATE" in `public/app.js`). A deploy therefore reaches
+  phones without anyone reloading by hand.
 - Schema changes go in `database.js` `initialize()` (ordered, awaited before
   `listen`); one-off data repairs are tracked in `schema_meta`.
 - Upgrade notes for operators live in README → "Upgrading an existing installation".

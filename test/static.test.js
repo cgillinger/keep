@@ -44,3 +44,16 @@ test('only the CSRF token route and login set cookies; sessions still work after
   const anon = await fetch(srv.base + '/api/me');
   assert.equal(anon.status, 401);
 });
+
+test('/api/version reports the build id stamped into the built index.html', async () => {
+  await expectStatus(await fetch(srv.base + '/api/version'), 401, 'version without a session');
+  const c = new Client(srv.base);
+  await c.register(uniqueName('ver'), 'hemligt1');
+  const r = await expectStatus(await c.req('/api/version'), 200, 'version');
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  const { build } = await r.json();
+  // The page and the server must agree, or an open page would reload for nothing.
+  const html = await (await fetch(srv.base + '/')).text();
+  const stamped = html.match(/<meta name="kreep-build" content="([a-f0-9]+)">/);
+  assert.equal(build, stamped ? stamped[1] : null);
+});

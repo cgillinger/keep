@@ -58,10 +58,15 @@ html = html.replace('</head>', `  <link rel="stylesheet" href="dist/${cssName}">
 html = html.replace(/[ \t]*<script src="note-merge\.js[^"]*"( defer)?><\/script>\n/, '');
 // ...and swap the app script for the fingerprinted bundle.
 html = html.replace(/<script src="app\.js[^"]*"( defer)?><\/script>/, `<script src="dist/${jsName}" defer></script>`);
+// Build id: changes whenever the page or one of its bundles does. The server
+// reports it (/api/version) and an open page compares it with its own to know
+// when to reload itself after an upgrade.
+const buildId = hash(html);
+html = html.replace('</head>', `  <meta name="kreep-build" content="${buildId}">\n</head>`);
 fs.writeFileSync(path.join(distDir, 'index.html'), html);
 
 // Sanity: the rewrite must have happened.
-if (!html.includes(`dist/${jsName}`) || !html.includes(`dist/${cssName}`) || html.includes('note-merge.js')) {
+if (!html.includes(`content="${buildId}"`) || !html.includes(`dist/${jsName}`) || !html.includes(`dist/${cssName}`) || html.includes('note-merge.js')) {
   console.error('build.js: failed to rewrite index.html references');
   process.exit(1);
 }
